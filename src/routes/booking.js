@@ -1,5 +1,6 @@
 import express from "express";
 import { pool } from "../db.js";
+import axios from "axios";
 
 const router = express.Router();
 
@@ -8,13 +9,17 @@ router.post("/", async (req, res) => {
   try {
     const { user_id, event_id, quantity } = req.body;
 
+    // Validation
     if (!user_id || !event_id || !quantity) {
-      return res.status(400).json({ success: false, error: "Missing fields" });
+      return res.status(400).json({
+        success: false,
+        error: "Missing required fields"
+      });
     }
 
-    // Check event availability
+    // Get event details
     const eventResult = await pool.query(
-      "SELECT available_slots, ticket_price FROM events WHERE id=$1",
+      "SELECT available_slots, ticket_price FROM events WHERE id = $1",
       [event_id]
     );
 
@@ -25,96 +30,70 @@ router.post("/", async (req, res) => {
     const { available_slots, ticket_price } = eventResult.rows[0];
 
     if (quantity > available_slots) {
-      return res.status(400).json({ success: false, error: "Not enough slots" });
+      return res.status(400).json({
+        success: false,
+        error: "Not enough slots available"
+      });
     }
 
     const total_price = quantity * ticket_price;
 
     // Insert booking
-    const booking = await pool.query(
+    const bookingResult = await pool.query(
       `INSERT INTO booked_events (user_id, event_id, quantity, total_price)
-       VALUES ($1,$2,$3,$4)
+       VALUES ($1, $2, $3, $4)
        RETURNING *`,
       [user_id, event_id, quantity, total_price]
     );
 
-    // Update slots
-    await pool.query(
-      "UPDATE events SET available_slots = available_slots - $1 WHERE id=$2",
-      [quantity, event_id]
+    // Get user email
+    const userResult = await pool.query(
+      "SELECT email FROM users WHERE id = $1",
+      [user_id]
     );
 
-    res.json({ success: true, booking: booking.rows[0] });
-  } catch (err) {
-    console.error("BOOK EVENT ERROR:", err);
-    res.status(500).json({ success: false, error: "Failed to book event" });
-  }
-});
-
-// ---------------- GET USER BOOKINGS ----------------
-router.get("/user/:userId", async (req, res) => {
-  try {
-    const { userId } = req.params;
-
-    const result = await pool.query(
-      `
-      SELECT 
-        b.id,
-        b.quantity,
-        b.total_price,
-        e.title,
-        e.event_date,
-        e.location
-      FROM booked_events b
-      JOIN events e ON b.event_id = e.id
-      WHERE b.user_id = $1
-      ORDER BY e.event_date ASC
-      `,
-      [userId]
-    );
-
-    res.json({ success: true, bookings: result.rows });
-  } catch (err) {
-    console.error("FETCH BOOKINGS ERROR:", err);
-    res.status(500).json({ success: false, error: "Failed to fetch bookings" });
-  }
-});
-
-// ---------------- CANCEL BOOKING ----------------
-router.delete("/:bookingId", async (req, res) => {
-  try {
-    const { bookingId } = req.params;
-
-    // Get booking details
-    const bookingResult = await pool.query(
-      "SELECT event_id, quantity FROM booked_events WHERE id=$1",
-      [bookingId]
-    );
-
-    if (bookingResult.rows.length === 0) {
-      return res.status(404).json({ error: "Booking not found" });
+    if (userResult.rows.length === 0) {
+      return res.status(404).json({ success: false, error: "User not found" });
     }
 
-    const { event_id, quantity } = bookingResult.rows[0];
+    const userEmail = userResult.rows[0].email;
 
-    // Delete booking
-    await pool.query(
-      "DELETE FROM booked_events WHERE id=$1",
-      [bookingId]
+    // ----------- SEND EMAIL VIA N8N -----------
+    await axios.post(
+      "https://shanzaa.app.n8n.cloud/webhook/booking-confirmation",
+      {
+        email: userEmail,
+        event_id: event_id,
+        quantity: quantity,
+        total_price: total_price
+      },
+      {
+        headers: {
+          "Content-Type": "application/json"
+        }
+      }
     );
+    // -----------------------------------------
 
-    // Restore event slots
+    // Update available slots
     await pool.query(
-      "UPDATE events SET available_slots = available_slots + $1 WHERE id=$2",
+      "UPDATE events SET available_slots = available_slots - $1 WHERE id = $2",
       [quantity, event_id]
     );
 
-    res.json({ success: true });
-  } catch (err) {
-    console.error("CANCEL BOOKING ERROR:", err);
-    res.status(500).json({ error: "Failed to cancel booking" });
+    return res.status(200).json({
+      success: true,
+      message: "Booking successful & email sent",
+      booking: bookingResult.rows[0]
+    });
+
+  } catch (error) {
+    console.error("BOOKING ERROR:", error);
+    return res.status(500).json({
+      success: false,
+      error: "Internal server error"
+    });
   }
 });
-
 
 export default router;

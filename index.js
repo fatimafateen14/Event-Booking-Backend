@@ -5,7 +5,8 @@ import dotenv from "dotenv";
 import authRoutes from "./src/routes/auth.js";
 import eventsRoutes from "./src/routes/events.js";
 import bookingRoutes from "./src/routes/booking.js";
-import { pool } from "./src/db.js";  // <-- VERY IMPORTANT
+import recommendationRoutes from "./src/routes/recommendation.js";
+import { pool } from "./src/db.js"; 
 
 
 dotenv.config();
@@ -17,6 +18,7 @@ app.use(express.json());
 app.use("/api/auth", authRoutes);
 app.use("/api/events", eventsRoutes);
 app.use("/api/booking", bookingRoutes);
+app.use("/api", recommendationRoutes);
 // Serve static files from public folder
 app.use("/public", express.static(path.join(process.cwd(), "public")));
 
